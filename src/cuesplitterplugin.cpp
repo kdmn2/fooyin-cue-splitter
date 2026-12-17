@@ -15,6 +15,8 @@
 
 #include <QAction>
 #include <QDialog>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
@@ -110,10 +112,28 @@ void CueSplitterPlugin::split()
         return;
     }
 
-    auto* window        = Fooyin::Utils::getMainWindow();
-    const Config config = loadConfig(*m_settings);
-    SplitPlan plan      = buildPlan(selection->tracks, config);
+    auto* window                   = Fooyin::Utils::getMainWindow();
+    const Config config            = loadConfig(*m_settings);
+    const Fooyin::TrackList tracks = selection->tracks;
 
+    FolderChooser chooseFolder;
+    if(config.askFolder) {
+        chooseFolder = [window](const Fooyin::Track& track) -> std::optional<QString> {
+            const QFileInfo source{track.filepath()};
+            const QString album = track.album().isEmpty() ? source.fileName() : track.album();
+            QString folder
+                = QFileDialog::getExistingDirectory(window, tr("Output folder for %1").arg(album), source.absolutePath());
+            if(folder.isEmpty()) {
+                return {};
+            }
+            return folder;
+        };
+    }
+
+    SplitPlan plan = buildPlan(tracks, config, chooseFolder);
+    if(plan.cancelled) {
+        return;
+    }
     if(plan.tasks.empty()) {
         QMessageBox::information(window, tr("Cue Splitter"),
                                  tr("None of the selected tracks can be split.") + u"\n\n"_s + listed(plan.skipped));

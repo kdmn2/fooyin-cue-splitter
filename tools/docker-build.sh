@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the plugin in Ubuntu 24.04, the environment fooyin's Linux SDK is made in,
-# so the result loads in the official fooyin 0.16.2 packages. ffmpeg is installed for the split tests.
+# so the result loads in the official fooyin 0.16.2 packages. ffmpeg and mpg123 are installed for the split tests.
 # Output: build-docker/fooyin-cuesplitter-linux-x64.fyplugin
 set -eu
 cd "$(dirname "$0")/.."
@@ -14,7 +14,7 @@ fi
 docker build -t fooyin-cuesplitter-build - <<'DOCKERFILE'
 FROM ubuntu:24.04
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    build-essential cmake ninja-build qt6-base-dev libgl1-mesa-dev ffmpeg
+    build-essential cmake ninja-build qt6-base-dev libgl1-mesa-dev ffmpeg mpg123
 DOCKERFILE
 docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/src" fooyin-cuesplitter-build \
     /src/tools/build.sh /src/build-docker/sdk /src/build-docker/out

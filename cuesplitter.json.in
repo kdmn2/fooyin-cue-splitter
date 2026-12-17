@@ -5,6 +5,6 @@
   "Copyright": "GPL-3.0-or-later",
   "License": ["GNU General Public License v3 or later."],
   "Category": "Utilities",
-  "Description": "Split cue sheet albums (FLAC, WAV, APE, WavPack, MP3…) into one file per track, using ffmpeg",
+  "Description": "Split cue sheet albums into one file per track: lossless sources to FLAC, MP3 sample-exact and gapless without re-encoding",
   "Url": ""
 }

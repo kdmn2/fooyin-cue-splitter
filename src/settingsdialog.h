@@ -27,6 +27,7 @@ private:
     Config m_config;
 
     QLineEdit* m_ffmpeg;
+    QCheckBox* m_askFolder;
     QLineEdit* m_folder;
     QLineEdit* m_fileName;
     QSpinBox* m_compression;

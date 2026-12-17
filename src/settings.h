@@ -11,6 +11,8 @@ struct Config
 {
     //! ffmpeg executable: a name looked up in PATH, or a full path
     QString ffmpegPath{QStringLiteral("ffmpeg")};
+    //! Ask for the output folder of each album, starting in the album's folder; folderPattern is then unused
+    bool askFolder{false};
     //! fooyin script; empty = the source file's folder, relative = below it
     QString folderPattern;
     //! fooyin script for the file name without extension; '/' makes subfolders

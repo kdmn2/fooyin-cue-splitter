@@ -13,8 +13,8 @@ enum class OutputMode : uint8_t
     Unsupported = 0,
     //! Lossless source, decoded and re-encoded to FLAC: sample-exact and bit-exact
     Flac,
-    //! MP3 source, frames copied without re-encoding: cuts snap to MP3 frames
-    Mp3Copy,
+    //! MP3 source, frames copied without re-encoding and cut sample-exact with the LAME tag (in-process)
+    Mp3,
 };
 
 [[nodiscard]] OutputMode outputModeFor(const QString& sourcePath);
@@ -22,8 +22,6 @@ enum class OutputMode : uint8_t
 
 //! CD sectors (1/75 s, the unit of cue INDEX times) to sample frames, rounded to the nearest sample
 [[nodiscard]] uint64_t sectorToSample(uint64_t sector, int sampleRate);
-//! CD sectors to seconds as an exact decimal string for ffmpeg, e.g. 76 -> "1.013333"
-[[nodiscard]] QString sectorToSeconds(uint64_t sector);
 
 //! One output file
 struct Segment
@@ -36,10 +34,9 @@ struct Segment
     std::optional<uint64_t> endSector;
     int sampleRate{44100};
     int flacCompression{5};
-    bool copyCover{true};
 };
 
-//! ffmpeg arguments that write @p segment's output, without tags (they are written afterwards by fooyin)
+//! ffmpeg arguments that write a FLAC @p segment, without tags or pictures (fooyin writes those afterwards)
 [[nodiscard]] QStringList ffmpegArguments(const Segment& segment);
 
 //! Replaces characters that are invalid in file names on common file systems

@@ -1,6 +1,6 @@
 #include "splitter.h"
 
-#include "core/lametag.h"
+#include "core/mp3cutter.h"
 
 #include <core/constants.h>
 #include <core/engine/audioloader.h>
@@ -9,7 +9,10 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFutureWatcher>
+#include <QMimeDatabase>
 #include <QProcess>
+#include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
 #include <map>
@@ -68,7 +71,7 @@ QString uniquePath(const QString& path, std::set<QString>& used)
 }
 } // namespace
 
-SplitPlan buildPlan(const Fooyin::TrackList& tracks, const Config& config)
+SplitPlan buildPlan(const Fooyin::TrackList& tracks, const Config& config, const FolderChooser& chooseFolder)
 {
     SplitPlan plan;
 
@@ -83,8 +86,9 @@ SplitPlan buildPlan(const Fooyin::TrackList& tracks, const Config& config)
             plan.skipped.append(Splitter::tr("%1: not a local file").arg(describe(track)));
             continue;
         }
-        if(track.extraProperties().find(QString::fromLatin1(CueSourceKindProperty)) != nullptr
-           && *track.extraProperties().find(QString::fromLatin1(CueSourceKindProperty)) == IndividualFileKind) {
+        const auto properties = track.extraProperties();
+        if(const auto* kind = properties.find(QString::fromLatin1(CueSourceKindProperty));
+           kind && *kind == QLatin1String{IndividualFileKind}) {
             plan.skipped.append(Splitter::tr("%1: already a file of its own").arg(describe(track)));
             continue;
         }
@@ -108,13 +112,31 @@ SplitPlan buildPlan(const Fooyin::TrackList& tracks, const Config& config)
 
     Fooyin::ScriptParser parser;
     std::set<QString> used;
+    std::map<QString, QString> chosenFolders;
     for(const Fooyin::Track& track : selected) {
         const OutputMode mode = outputModeFor(track.filepath());
         const QString dir     = QFileInfo{track.filepath()}.absolutePath();
-        const QString folder  = config.folderPattern.isEmpty() ? QString{}
-                                                               : parser.evaluate(config.folderPattern, track);
-        const QString name    = parser.evaluate(config.fileNamePattern, track);
-        QString output        = outputPath(dir, folder, name, mode);
+
+        QString folder;
+        if(chooseFolder) {
+            auto chosen = chosenFolders.find(track.filepath());
+            if(chosen == chosenFolders.end()) {
+                const auto answer = chooseFolder(track);
+                if(!answer) {
+                    plan.tasks.clear();
+                    plan.cancelled = true;
+                    return plan;
+                }
+                chosen = chosenFolders.emplace(track.filepath(), *answer).first;
+            }
+            folder = chosen->second;
+        }
+        else if(!config.folderPattern.isEmpty()) {
+            folder = parser.evaluate(config.folderPattern, track);
+        }
+
+        const QString name   = parser.evaluate(config.fileNamePattern, track);
+        const QString output = outputPath(dir, folder, name, mode);
 
         if(QFileInfo{output}.absoluteFilePath() == QFileInfo{track.filepath()}.absoluteFilePath()) {
             plan.skipped.append(Splitter::tr("%1: the output would replace the source file").arg(describe(track)));
@@ -131,7 +153,6 @@ SplitPlan buildPlan(const Fooyin::TrackList& tracks, const Config& config)
                 .endSector       = endSector(track),
                 .sampleRate      = track.sampleRate() > 0 ? track.sampleRate() : 44100,
                 .flacCompression = config.flacCompression,
-                .copyCover       = config.copyCover,
             },
         });
     }
@@ -193,18 +214,24 @@ void Splitter::next()
         }
 
         // Write to a temporary name so a failed or cancelled run never leaves a half-written track behind
-        m_partPath         = task.segment.output + u".part"_s;
-        Segment segment    = task.segment;
-        segment.output     = m_partPath;
+        m_partPath = task.segment.output + u".part"_s;
+
+        if(task.segment.mode == OutputMode::Mp3) {
+            runMp3(task);
+            return;
+        }
+
+        Segment segment = task.segment;
+        segment.output  = m_partPath;
 
         m_process = new QProcess(this);
         m_process->setProcessChannelMode(QProcess::SeparateChannels);
         QObject::connect(m_process, &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus status) {
-            taskFinished(exitCode, status == QProcess::CrashExit);
+            ffmpegFinished(exitCode, status == QProcess::CrashExit);
         });
         QObject::connect(m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
             if(error == QProcess::FailedToStart) {
-                taskFinished(-1, true);
+                ffmpegFinished(-1, true);
             }
         });
         m_process->start(m_config.ffmpegPath, ffmpegArguments(segment));
@@ -215,7 +242,24 @@ void Splitter::next()
     Q_EMIT finished(m_results, m_cancelled);
 }
 
-void Splitter::taskFinished(int exitCode, bool crashed)
+void Splitter::runMp3(const SplitTask& task)
+{
+    const Segment& segment = task.segment;
+    const uint64_t start   = sectorToSample(segment.startSector, segment.sampleRate);
+    const std::optional<uint64_t> end
+        = segment.endSector ? std::optional{sectorToSample(*segment.endSector, segment.sampleRate)} : std::nullopt;
+
+    // Reading a large album file takes a moment, so keep it off the GUI thread
+    auto* watcher = new QFutureWatcher<QString>(this);
+    QObject::connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher] {
+        watcher->deleteLater();
+        complete(watcher->result());
+    });
+    watcher->setFuture(QtConcurrent::run(
+        [input = segment.input, part = m_partPath, start, end] { return cutMp3File(input, part, start, end); }));
+}
+
+void Splitter::ffmpegFinished(int exitCode, bool crashed)
 {
     if(!m_process) {
         return;
@@ -224,8 +268,23 @@ void Splitter::taskFinished(int exitCode, bool crashed)
     m_process.clear();
     process->deleteLater();
 
+    if(m_cancelled || (!crashed && exitCode == 0)) {
+        complete({});
+        return;
+    }
+
+    QString error = QString::fromLocal8Bit(process->readAllStandardError()).trimmed();
+    if(process->error() == QProcess::FailedToStart) {
+        error = tr("Could not run ffmpeg (%1). Install ffmpeg or set its path in the Cue Splitter settings.")
+                    .arg(m_config.ffmpegPath);
+    }
+    complete(error.isEmpty() ? tr("ffmpeg failed (exit code %1)").arg(exitCode) : error);
+}
+
+void Splitter::complete(const QString& error)
+{
     const SplitTask& task = m_tasks[m_index];
-    SplitResult result{.output = task.segment.output, .error = {}, .skipped = false};
+    SplitResult result{.output = task.segment.output, .error = error, .skipped = false};
 
     if(m_cancelled) {
         QFile::remove(m_partPath);
@@ -233,13 +292,7 @@ void Splitter::taskFinished(int exitCode, bool crashed)
         return;
     }
 
-    if(crashed || exitCode != 0) {
-        QString error = QString::fromLocal8Bit(process->readAllStandardError()).trimmed();
-        if(process->error() == QProcess::FailedToStart) {
-            error = tr("Could not run ffmpeg (%1). Install ffmpeg or set its path in the Cue Splitter settings.")
-                        .arg(m_config.ffmpegPath);
-        }
-        result.error = error.isEmpty() ? tr("ffmpeg failed (exit code %1)").arg(exitCode) : error;
+    if(!result.error.isEmpty()) {
         QFile::remove(m_partPath);
     }
     else {
@@ -260,18 +313,6 @@ void Splitter::taskFinished(int exitCode, bool crashed)
 
 QString Splitter::finishFile(const SplitTask& task) const
 {
-    const Segment& segment = task.segment;
-
-    if(segment.mode == OutputMode::Mp3Copy) {
-        // ffmpeg derives the gapless fields from the cut position, which makes players drop the start of the
-        // track. Keep the source's encoder delay only on a track that starts the file and its padding only on
-        // the track that ends it.
-        const auto source = readLameTag(segment.input);
-        const int delay   = source && segment.startSector == 0 ? source->delay : 0;
-        const int padding = source && !segment.endSector ? source->padding : 0;
-        writeLameGapless(segment.output, delay, padding);
-    }
-
     // Same as fooyin's converter: the cue track's metadata, minus the cue-specific tags
     Fooyin::Track output{task.track};
     for(const auto& [tag, values] : task.track.extraTags()) {
@@ -283,10 +324,27 @@ QString Splitter::finishFile(const SplitTask& task) const
     // A track with a cue path is written back to the cue sheet, so make it an ordinary file track
     output.setCuePath({});
     output.setOffset(0);
-    output.setFilePath(segment.output);
+    output.setFilePath(task.segment.output);
 
     if(!m_audioLoader->writeTrackMetadata(output, Fooyin::AudioReader::Metadata)) {
         return tr("The file was written, but its tags could not be");
+    }
+
+    if(m_config.copyCover) {
+        Fooyin::TrackCovers covers;
+        static const QMimeDatabase mimeDb;
+        for(const auto type : {Fooyin::Track::Cover::Front, Fooyin::Track::Cover::Back, Fooyin::Track::Cover::Artist,
+                               Fooyin::Track::Cover::Other}) {
+            QByteArray data = m_audioLoader->readTrackCover(task.track, type);
+            if(!data.isEmpty()) {
+                covers.emplace(type, Fooyin::CoverImage{.mimeType = mimeDb.mimeTypeForData(data).name(),
+                                                        .data     = std::move(data)});
+            }
+        }
+        if(!covers.empty()
+           && !m_audioLoader->writeTrackCover(Fooyin::Track{task.segment.output}, covers, Fooyin::AudioReader::None)) {
+            return tr("The file was written, but its cover art could not be");
+        }
     }
     return {};
 }

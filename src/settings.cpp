@@ -13,6 +13,7 @@ template <typename ConfigType, typename Fn>
 void forEachOption(ConfigType& c, const Fn& fn)
 {
     fn(u"CueSplitter/FfmpegPath"_s, c.ffmpegPath);
+    fn(u"CueSplitter/AskFolder"_s, c.askFolder);
     fn(u"CueSplitter/FolderPattern"_s, c.folderPattern);
     fn(u"CueSplitter/FileNamePattern"_s, c.fileNamePattern);
     fn(u"CueSplitter/Overwrite"_s, c.overwrite);

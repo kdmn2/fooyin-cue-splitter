@@ -1,14 +1,9 @@
 #include "lametag.h"
 
-#include <QFile>
-
 #include <algorithm>
 
 namespace CueSplitter {
 namespace {
-// Bytes searched for the first frame after any ID3v2 tag
-constexpr qsizetype FrameSearch = 16384;
-
 uint8_t byteAt(const QByteArray& data, qsizetype pos)
 {
     return static_cast<uint8_t>(data.at(pos));
@@ -121,35 +116,4 @@ bool setLameGapless(QByteArray& head, int delay, int padding)
     return true;
 }
 
-namespace {
-QByteArray readHead(QFile& file)
-{
-    QByteArray head = file.read(10);
-    const qsizetype id3 = id3v2Size(head);
-    head += file.read(id3 + FrameSearch - head.size());
-    return head;
-}
-} // namespace
-
-std::optional<LameTag> readLameTag(const QString& path)
-{
-    QFile file{path};
-    if(!file.open(QIODevice::ReadOnly)) {
-        return {};
-    }
-    return findLameTag(readHead(file));
-}
-
-bool writeLameGapless(const QString& path, int delay, int padding)
-{
-    QFile file{path};
-    if(!file.open(QIODevice::ReadWrite)) {
-        return false;
-    }
-    QByteArray head = readHead(file);
-    if(!setLameGapless(head, delay, padding)) {
-        return false;
-    }
-    return file.seek(0) && file.write(head) == head.size();
-}
 } // namespace CueSplitter

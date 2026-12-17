@@ -27,7 +27,4 @@ struct LameTag
 //! Sets the delay and padding of @p head's LAME tag and updates its CRC; false if there is no tag
 bool setLameGapless(QByteArray& head, int delay, int padding);
 
-[[nodiscard]] std::optional<LameTag> readLameTag(const QString& path);
-//! Rewrites the gapless fields of the file's LAME tag in place
-bool writeLameGapless(const QString& path, int delay, int padding);
 } // namespace CueSplitter
