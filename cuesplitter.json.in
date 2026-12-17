@@ -1,0 +1,10 @@
+{
+  "Name": "Cue Splitter",
+  "Version": "@PROJECT_VERSION@",
+  "Author": "fooyin-cue-splitter",
+  "Copyright": "GPL-3.0-or-later",
+  "License": ["GNU General Public License v3 or later."],
+  "Category": "Utilities",
+  "Description": "Split cue sheet albums (FLAC, WAV, APE, WavPack, MP3…) into one file per track, using ffmpeg",
+  "Url": ""
+}
